@@ -37,4 +37,14 @@ class Prefs(context: Context) {
     var theme: String
         get() = sp.getString("theme", "System") ?: "System"
         set(v) { sp.edit().putString("theme", v).apply() }
+
+    /** JSON array of files this phone shares: [{id, uri, name, size}] */
+    var sharedJson: String
+        get() = sp.getString("shared", "[]") ?: "[]"
+        set(v) { sp.edit().putString("shared", v).apply() }
+
+    /** JSON object of devices paired with this phone's server: {deviceId: {name, hash}} */
+    var pairedJson: String
+        get() = sp.getString("paired", "{}") ?: "{}"
+        set(v) { sp.edit().putString("paired", v).apply() }
 }

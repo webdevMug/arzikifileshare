@@ -2,15 +2,19 @@
 
 package com.arziki.fileshare
 
+import android.Manifest
 import android.app.DownloadManager
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.activity.viewModels
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -48,34 +53,80 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
+import kotlinx.coroutines.delay
+import org.json.JSONArray
+import org.json.JSONObject
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
-    private val vm: MainViewModel by viewModels()
+    private val core: Core get() = (application as ArzikiApp).core
+
+    private val notifPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        core.onAppStart()
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
         if (savedInstanceState == null) handleIntent(intent)
         setContent {
-            ArzikiTheme(vm.theme) { MainScreen(vm) }
+            ArzikiTheme(core.theme) { MainScreen(core, onScan = { startScan() }) }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        core.setUiVisible(true)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        core.setUiVisible(false)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         handleIntent(intent)
+    }
+
+    private fun startScan() {
+        try {
+            val options = GmsBarcodeScannerOptions.Builder()
+                .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
+                .build()
+            GmsBarcodeScanning.getClient(this, options)
+                .startScan()
+                .addOnSuccessListener { barcode -> core.onQrScanned(barcode.rawValue ?: "") }
+                .addOnFailureListener { e ->
+                    core.tab = 0
+                    core.message = "Couldn't open the camera scanner (" + (e.message ?: "unknown error") + "). Pick a nearby device or type the address."
+                }
+        } catch (e: Exception) {
+            core.tab = 0
+            core.message = "Couldn't open the camera scanner. Pick a nearby device or type the address."
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -88,7 +139,7 @@ class MainActivity : ComponentActivity() {
             else -> emptyList()
         }
         if (uris.isNotEmpty()) {
-            vm.sendUris(uris)
+            core.sendUris(uris)
             intent.action = null
         }
     }
@@ -107,9 +158,9 @@ fun formatSize(bytes: Long): String {
 }
 
 @Composable
-fun MainScreen(vm: MainViewModel) {
+fun MainScreen(vm: Core, onScan: () -> Unit) {
     var showSettings by remember { mutableStateOf(false) }
-    val tabs = listOf("Connect" to "🔗", "Receive" to "⬇️", "Send" to "⬆️", "History" to "🕘")
+    val tabs = listOf("Connect" to "🔗", "Receive" to "⬇️", "Send" to "⬆️", "Share" to "📡", "History" to "🕘")
 
     Scaffold(
         topBar = {
@@ -129,7 +180,7 @@ fun MainScreen(vm: MainViewModel) {
                         selected = vm.tab == i,
                         onClick = { vm.tab = i },
                         icon = { Text(emoji) },
-                        label = { Text(label) }
+                        label = { Text(label, maxLines = 1) }
                     )
                 }
             }
@@ -137,19 +188,31 @@ fun MainScreen(vm: MainViewModel) {
     ) { pad ->
         Box(Modifier.padding(pad).fillMaxSize()) {
             when (vm.tab) {
-                0 -> ConnectTab(vm)
+                0 -> ConnectTab(vm, onScan)
                 1 -> ReceiveTab(vm)
                 2 -> SendTab(vm)
+                3 -> ShareTab(vm)
                 else -> HistoryTab(vm)
             }
         }
     }
 
     if (showSettings) SettingsDialog(vm) { showSettings = false }
+
+    val req = vm.pending
+    if (req != null) {
+        AlertDialog(
+            onDismissRequest = { vm.respondApproval(false) },
+            title = { Text("Connection request") },
+            text = { Text("\"${req.name}\" (${req.ip}) wants to connect and exchange files with this phone. Allow it?") },
+            confirmButton = { Button(onClick = { vm.respondApproval(true) }) { Text("Allow") } },
+            dismissButton = { TextButton(onClick = { vm.respondApproval(false) }) { Text("Deny") } }
+        )
+    }
 }
 
 @Composable
-fun ConnectTab(vm: MainViewModel) {
+fun ConnectTab(vm: Core, onScan: () -> Unit) {
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -164,24 +227,24 @@ fun ConnectTab(vm: MainViewModel) {
             ) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Connected", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                    Text("${vm.pcName}  (${vm.hostInput})", color = MaterialTheme.colorScheme.onPrimaryContainer)
                     Text(
-                        "${vm.pcName}  (${vm.hostInput})",
+                        if (vm.online) "● Online" else "● Can't reach it right now, still trying…",
                         color = MaterialTheme.colorScheme.onPrimaryContainer
                     )
                 }
             }
-            Text("Use Receive to download files from the PC, or Send to upload files to it.")
+            Text("Use Receive to download files from it, or Send to upload files to it. This keeps working when you minimize the app.")
             OutlinedButton(onClick = { vm.disconnect() }) { Text("Disconnect") }
         } else {
-            Text("Put your phone and PC on the same WiFi, or connect the PC to your phone's hotspot. Then enter the address shown in the PC app.")
-            OutlinedTextField(
-                value = vm.hostInput,
-                onValueChange = { vm.hostInput = it },
-                label = { Text("PC address (for example 192.168.43.1)") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                modifier = Modifier.fillMaxWidth()
+            Button(onClick = onScan, modifier = Modifier.fillMaxWidth()) { Text("📷  Scan QR code") }
+            Text(
+                "Open the PC app (or the Share tab on another phone) and scan the QR code it shows.",
+                style = MaterialTheme.typography.bodySmall
             )
+
+            HorizontalDivider()
+            Text("Nearby devices", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
             OutlinedTextField(
                 value = vm.codeInput,
                 onValueChange = { vm.codeInput = it.filter { ch -> ch.isDigit() }.take(6) },
@@ -191,8 +254,37 @@ fun ConnectTab(vm: MainViewModel) {
                 modifier = Modifier.fillMaxWidth()
             )
             Text(
-                "Leave the code empty to approve this phone on the PC instead.",
+                "Leave the code empty to approve this phone on the other device instead.",
                 style = MaterialTheme.typography.bodySmall
+            )
+            if (vm.peers.isEmpty()) {
+                Text(
+                    "Searching… Both devices must be on the same WiFi or hotspot, with the app open.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+            }
+            vm.peers.forEach { p ->
+                Card(Modifier.fillMaxWidth()) {
+                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(p.name, fontWeight = FontWeight.Medium, maxLines = 1)
+                            Text(p.ip, style = MaterialTheme.typography.bodySmall)
+                        }
+                        Button(onClick = { vm.connectPeer(p) }, enabled = !vm.busy) { Text("Connect") }
+                    }
+                }
+            }
+
+            HorizontalDivider()
+            Text("Or type the address", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            OutlinedTextField(
+                value = vm.hostInput,
+                onValueChange = { vm.hostInput = it },
+                label = { Text("Address (for example 192.168.43.1)") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                modifier = Modifier.fillMaxWidth()
             )
             Button(onClick = { vm.connect() }, enabled = !vm.busy, modifier = Modifier.fillMaxWidth()) {
                 Text(if (vm.busy) "Please wait…" else "Connect")
@@ -206,20 +298,20 @@ fun ConnectTab(vm: MainViewModel) {
 }
 
 @Composable
-fun NotConnected(vm: MainViewModel) {
+fun NotConnected(vm: Core) {
     Column(
         Modifier.fillMaxSize().padding(24.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Text("Connect to your PC first.", textAlign = TextAlign.Center)
+        Text("Connect to another device first.", textAlign = TextAlign.Center)
         Spacer(Modifier.height(12.dp))
         Button(onClick = { vm.tab = 0 }) { Text("Go to Connect") }
     }
 }
 
 @Composable
-fun ReceiveTab(vm: MainViewModel) {
+fun ReceiveTab(vm: Core) {
     if (!vm.connected) {
         NotConnected(vm)
         return
@@ -228,18 +320,22 @@ fun ReceiveTab(vm: MainViewModel) {
     Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                "Files on your PC",
+                "Files on ${vm.pcName}",
                 style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f),
+                maxLines = 1
             )
             OutlinedButton(onClick = { vm.refreshFiles() }) { Text("Refresh") }
+        }
+        if (!vm.online) {
+            Text("Can't reach ${vm.pcName} right now. Still trying…", color = MaterialTheme.colorScheme.error)
         }
         if (vm.filesLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (vm.filesMessage.isNotEmpty()) {
             Text(vm.filesMessage, color = MaterialTheme.colorScheme.error)
         }
         if (vm.files.isEmpty() && !vm.filesLoading && vm.filesMessage.isEmpty()) {
-            Text("Nothing is shared from the PC yet. Add files in the PC app, then tap Refresh.")
+            Text("Nothing is shared there yet. Add files on the other device. This list updates by itself.")
         }
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(vm.files, key = { it.id }) { f ->
@@ -277,7 +373,7 @@ fun ReceiveTab(vm: MainViewModel) {
 }
 
 @Composable
-fun SendTab(vm: MainViewModel) {
+fun SendTab(vm: Core) {
     if (!vm.connected) {
         NotConnected(vm)
         return
@@ -303,7 +399,106 @@ fun SendTab(vm: MainViewModel) {
 }
 
 @Composable
-fun HistoryTab(vm: MainViewModel) {
+fun ShareTab(vm: Core) {
+    var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            now = SystemClock.elapsedRealtime()
+            vm.ips = Net.localIps()
+            delay(3000)
+        }
+    }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) vm.addShared(uris)
+    }
+
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text("Share from this phone", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+
+        if (!vm.sharing) {
+            Text("Turn this on so another phone or a PC can connect to this phone, see the files below and send files to it. It keeps running when you minimize the app.")
+            Button(onClick = { vm.startSharing() }, modifier = Modifier.fillMaxWidth()) { Text("Start sharing") }
+        } else {
+            Card(
+                Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
+            ) {
+                Column(
+                    Modifier.padding(16.dp).fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text("Sharing is on", fontWeight = FontWeight.Bold)
+                    Text(
+                        if (vm.ips.isEmpty()) "Join a WiFi network or turn on your hotspot first."
+                        else "Address: " + vm.ips.joinToString(", "),
+                        textAlign = TextAlign.Center
+                    )
+                    Text("Code", style = MaterialTheme.typography.labelMedium)
+                    Text(vm.pairingCode, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
+                    if (vm.ips.isNotEmpty()) {
+                        val payload = remember(vm.ips, vm.pairingCode) {
+                            JSONObject()
+                                .put("app", EXPECTED_APP)
+                                .put("ips", JSONArray(vm.ips))
+                                .put("port", DEFAULT_PORT)
+                                .put("code", vm.pairingCode)
+                                .toString()
+                        }
+                        val bmp = remember(payload) { Qr.bitmap(payload) }
+                        Image(bitmap = bmp.asImageBitmap(), contentDescription = "QR code", modifier = Modifier.size(220.dp))
+                        Text("Another phone can scan this QR code from the Connect tab.", style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
+                    }
+                    Text(
+                        if (vm.lastPeerSeen > 0 && now - vm.lastPeerSeen < 15_000) "Connected device: ${vm.lastPeerName}" else "No device connected"
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { vm.newPairingCode() }) { Text("New code") }
+                        Button(onClick = { vm.stopSharing() }) { Text("Stop sharing") }
+                    }
+                }
+            }
+        }
+        if (vm.sharingMessage.isNotEmpty()) {
+            Text(vm.sharingMessage, color = MaterialTheme.colorScheme.error)
+        }
+
+        HorizontalDivider()
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Files you share", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+            Button(onClick = { picker.launch(arrayOf("*/*")) }) { Text("Add files") }
+        }
+        if (vm.sharedFiles.isEmpty()) Text("No files yet. Tap Add files.")
+        vm.sharedFiles.forEach { f ->
+            Card(Modifier.fillMaxWidth()) {
+                Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(f.name, fontWeight = FontWeight.Medium, maxLines = 2)
+                        Text(formatSize(f.size), style = MaterialTheme.typography.bodySmall)
+                    }
+                    TextButton(onClick = { vm.removeShared(f.id) }) { Text("Remove") }
+                }
+            }
+        }
+
+        if (vm.pairedDevices.isNotEmpty()) {
+            HorizontalDivider()
+            Text("Paired devices", style = MaterialTheme.typography.titleMedium)
+            vm.pairedDevices.forEach { d ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(d.second, modifier = Modifier.weight(1f), maxLines = 1)
+                    TextButton(onClick = { vm.forgetDevice(d.first) }) { Text("Forget") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun HistoryTab(vm: Core) {
     Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Transfers", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
@@ -339,7 +534,7 @@ fun HistoryTab(vm: MainViewModel) {
 }
 
 @Composable
-fun SettingsDialog(vm: MainViewModel, onClose: () -> Unit) {
+fun SettingsDialog(vm: Core, onClose: () -> Unit) {
     var name by remember { mutableStateOf(vm.deviceName) }
     var aboutOpen by remember { mutableStateOf(false) }
 
@@ -372,12 +567,12 @@ fun SettingsDialog(vm: MainViewModel, onClose: () -> Unit) {
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                Text("The PC sees this name when you connect.", style = MaterialTheme.typography.bodySmall)
+                Text("Other devices see this name when you connect or share.", style = MaterialTheme.typography.bodySmall)
                 if (vm.connected) {
                     OutlinedButton(onClick = {
                         vm.disconnect()
                         onClose()
-                    }) { Text("Forget this PC") }
+                    }) { Text("Forget this device") }
                 }
                 HorizontalDivider()
                 Text(

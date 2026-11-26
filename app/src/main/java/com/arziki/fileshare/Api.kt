@@ -21,7 +21,7 @@ import java.net.URLEncoder
 
 const val DEFAULT_PORT = 48500          // same as PORT in the Windows app's config.py
 const val EXPECTED_APP = "ShareFiles"   // same as APP_NAME in the Windows app
-const val APP_VERSION = "1.01"
+const val APP_VERSION = "1.02"
 
 data class Conn(val host: String, val port: Int, val token: String = "")
 data class RemoteFile(val id: String, val name: String, val size: Long)
@@ -32,10 +32,10 @@ class ApiException(val code: Int, val error: String, val retryAfter: Int = 0) : 
 
 object Api {
 
-    private fun open(c: Conn, path: String, method: String, readTimeoutMs: Int = 20_000): HttpURLConnection {
+    private fun open(c: Conn, path: String, method: String, readTimeoutMs: Int = 20_000, connectTimeoutMs: Int = 6_000): HttpURLConnection {
         val conn = URL("http://${c.host}:${c.port}$path").openConnection() as HttpURLConnection
         conn.requestMethod = method
-        conn.connectTimeout = 6_000
+        conn.connectTimeout = connectTimeoutMs
         conn.readTimeout = readTimeoutMs
         if (c.token.isNotEmpty()) conn.setRequestProperty("Authorization", "Bearer ${c.token}")
         return conn
@@ -84,8 +84,8 @@ object Api {
     }
 
     /** Checks that the address is really the Arziki Files Share PC app. Returns the PC name. */
-    suspend fun info(c: Conn): String = withContext(Dispatchers.IO) {
-        val conn = open(c, "/api/info", "GET")
+    suspend fun info(c: Conn, quick: Boolean = false): String = withContext(Dispatchers.IO) {
+        val conn = if (quick) open(c, "/api/info", "GET", 4_000, 1_800) else open(c, "/api/info", "GET")
         try {
             if (conn.responseCode != 200) raise(conn)
             val j = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })

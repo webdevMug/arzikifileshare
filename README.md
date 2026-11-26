@@ -1,16 +1,9 @@
-# Arziki Files Share (Android) - GitHub Actions version
+# Arziki Files Share (Android) v1.02 - GitHub Actions version
 
-1. Create a new repository on github.com (name it anything, e.g. arziki-files-share).
-2. Extract this zip. Upload EVERYTHING inside the extracted folder to the repository root
-   (Add file > Upload files). Important: the hidden ".github" folder must be uploaded too.
-   If your browser upload skips it, create the file manually: Add file > Create new file,
-   type  .github/workflows/build.yml  as the name, and paste the contents of that file from this zip.
-3. Open the repo's "Actions" tab. The "Build APK" job starts by itself after the upload
-   (or click "Build APK" > "Run workflow").
-4. When it shows a green tick (about 3-5 minutes), open the run and download
-   "Arziki-Files-Share-APK" at the bottom. Unzip it to get app-debug.apk, install on your phone.
+1. Create a repo on github.com and upload EVERYTHING in this folder to the repo root,
+   including the hidden .github folder. If .github is skipped, use Add file > Create new file,
+   name it  .github/workflows/build.yml  and paste the content of build.yml from this zip.
+2. Open the Actions tab. "Build APK" runs by itself (or Run workflow).
+3. When green, download the artifact "Arziki-Files-Share-APK" and unzip it to get app-debug.apk.
 
-Using it:
-- Open Arziki Files Share on the PC. Enter the PC's address (e.g. 192.168.43.1) in the phone app.
-- Enter the 6-digit code from the PC, or leave it empty and tap Approve on the PC.
-- Receive tab = download PC files. Send tab = upload files to the PC.
+See the Android Studio README for what's new in 1.02 and the notes (notifications, battery, QR scanner).
