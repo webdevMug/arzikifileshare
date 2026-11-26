@@ -50,7 +50,7 @@ class Discovery(
         val s: DatagramSocket = try {
             val sock = DatagramSocket(null as SocketAddress?)
             sock.reuseAddress = true
-            sock.broadcast = true
+            sock.setBroadcast(true)
             sock.soTimeout = 1000
             sock.bind(InetSocketAddress(DISCOVERY_PORT))
             sock
